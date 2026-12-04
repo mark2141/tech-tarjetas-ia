@@ -14,21 +14,77 @@ La clave se lee SOLO de la variable de entorno GEMINI_API_KEY.
 import argparse, base64, io, json, os, re, subprocess, sys, textwrap, unicodedata, urllib.error, urllib.request
 from datetime import date
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 RAIZ = Path(__file__).resolve().parent
 W, H = 1600, 900
 MODELO = os.environ.get("GEMINI_MODEL", "gemini-nano-banana-2.1")  # "Nano Banana 2.1" en la API
 REPO = os.environ.get("MARKTECH_REPO", "mark2141/tech-tarjetas-ia")
 RAMA = os.environ.get("MARKTECH_RAMA", "main")
-NEGRO, AZUL, BLANCO, GRIS = (11, 15, 20), (10, 92, 255), (255, 255, 255), (160, 170, 185)
+NEGRO, AZUL, BLANCO, GRIS = (11, 15, 20), (10, 92, 255), (255, 255, 255), (160, 170, 185)  # MarkTech por defecto
 FUENTE = RAIZ / "assets/fonts/Inter-Variable.ttf"
 
-TEMAS = {  # motivo visual por empresa (sin texto ni logos de terceros)
-    "openai": "abstract luminous neural network lattice with soft white-blue glow",
-    "google": "flowing ribbons of light and sound waves, prismatic but dominated by electric blue",
-    "anthropic": "warm-cool contrast of fine geometric line art and glowing nodes, thoughtful and precise",
+# Paletas por empresa. Colores en hex; ver README para fuentes y contrastes WCAG.
+# Cada una: fondo (degradado), acento (etiqueta y raya), texto_acento, titular, resumen, tema, guia (prompt).
+PALETAS = {
+    "anthropic": {
+        "fondo": "#141413", "acento": "#D97757", "texto_acento": "#141413",
+        "titular": "#FAF9F5", "resumen": "#B0AEA5",
+        "tema": "warm-cool contrast of fine geometric line art and glowing clay-terracotta nodes, thoughtful and precise",
+        "guia": "dark warm slate background (#141413) with terracotta clay accents (#D97757), soft ivory (#FAF9F5) highlights and muted olive (#788C5D) or sky (#6A9BCC) glows",
+    },
+    "openai": {
+        "fondo": "#000000", "acento": "#FFFFFF", "texto_acento": "#000000",
+        "titular": "#FFFFFF", "resumen": "#A1A1A1",
+        "tema": "abstract luminous neural network lattice with soft white and silver glow, strictly monochrome",
+        "guia": "pure black background (#000000) with only white and soft silver highlights, monochrome, no color accents at all",
+    },
+    "gemini": {
+        "fondo": "#131314", "acento": "#3186FF", "texto_acento": "#000000",
+        "titular": "#FFFFFF", "resumen": "#E3E3E3",
+        "tema": "flowing ribbons of light and sound waves, prismatic but dominated by Gemini spark blue",
+        "guia": "dark Gemini canvas (#131314) with spark blue (#3186FF) as the dominant accent and subtle sparks of red (#FC413D), gold (#FBBC04) and green (#00B95C)",
+    },
+    "abierto": {
+        "fondo": "#000000", "acento": "#FF6452", "texto_acento": "#000000",
+        "titular": "#FFFFFF", "resumen": "#E8E0DC",
+        "tema": "abstract open-source energy: radiating coral-red waveforms and geometric growth on deep black",
+        "guia": "deep black background (#000000) with vivid coral-red accents (#FF6452) and warm orange highlights (#FF7038)",
+    },
+    "marktech": {
+        "fondo": "#0B0F14", "acento": "#0A5CFF", "texto_acento": "#FFFFFF",
+        "titular": "#FFFFFF", "resumen": "#A0AAB9",
+        "tema": "abstract futuristic technology scene with glowing data streams",
+        "guia": "near-black navy background (#0B0F14) with bright electric blue (#0A5CFF) accents and white highlights",
+    },
 }
+# alias de "empresa" -> clave de PALETAS
+_ALIAS = {
+    "anthropic": "anthropic", "claude": "anthropic", "cloud": "anthropic",
+    "openai": "openai", "chatgpt": "openai", "gpt": "openai",
+    "google": "gemini", "gemini": "gemini", "bard": "gemini",
+    "deepseek": "abierto", "minimax": "abierto", "mini-max": "abierto",
+    "zhipu": "abierto", "glm": "abierto", "zhipu-glm": "abierto",
+    "qwen": "abierto", "alibaba": "abierto", "abierto": "abierto",
+    "mistral": "abierto", "llama": "abierto", "meta": "abierto",
+    "huggingface": "abierto", "hugging-face": "abierto",
+    "open-source": "abierto", "opensource": "abierto",
+}
+
+
+def hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
+
+
+def paleta_de(empresa):
+    s = slug(empresa)
+    if s in _ALIAS:
+        return PALETAS[_ALIAS[s]]
+    for k, v in _ALIAS.items():
+        if s.startswith(k + "-") or s.endswith("-" + k):
+            return PALETAS[v]
+    return PALETAS["marktech"]
 
 
 def fuente(peso, tam):
@@ -43,12 +99,11 @@ def slug(s):
 
 
 def prompt_imagen(n):
-    tema = TEMAS.get(slug(n["empresa"]), "abstract futuristic technology scene with glowing data streams")
+    p = paleta_de(n["empresa"])
     return (
         "Create a cinematic, high-end editorial illustration for an AI news post, 16:9. "
         f"Topic: {n['titular']}. Context: {n.get('resumen', '')}. "
-        f"Visual motif: {tema}. Style: dark, near-black navy background (#0B0F14) with bright electric blue (#0A5CFF) "
-        "accents and white highlights, clean modern tech aesthetic, depth, soft glow. "
+        f"Visual motif: {p['tema']}. Style: {p['guia']}, clean modern tech aesthetic, depth, soft glow. "
         "Keep the left 55% of the frame darker and calmer (a headline will be overlaid there); put the main subject on the right. "
         "ABSOLUTELY NO text, letters, numbers, captions, watermarks or logos anywhere in the image."
     )
@@ -76,11 +131,14 @@ def generar_fondo(n):
     sys.exit("Gemini no devolvió imagen: " + json.dumps(r)[:300])
 
 
-def fondo_local():
-    img = Image.new("RGB", (W, H), NEGRO)
+def fondo_local(paleta):
+    fondo = hex_rgb(paleta["fondo"])
+    acento = hex_rgb(paleta["acento"])
+    img = Image.new("RGB", (W, H), fondo)
     d = ImageDraw.Draw(img)
+    linea = tuple(int(fondo[i] + (acento[i] - fondo[i]) * 0.18) for i in range(3))
     for i in range(0, W, 80):
-        d.line([(i, 0), (i - 300, H)], fill=(16, 24, 38), width=2)
+        d.line([(i, 0), (i - 300, H)], fill=linea, width=2)
     return img
 
 
@@ -109,6 +167,9 @@ def ajustar(d, texto, tam_max, ancho, max_lineas=4):
 
 
 def componer(fondo, n):
+    pal = paleta_de(n["empresa"])
+    fondo_c, acento = hex_rgb(pal["fondo"]), hex_rgb(pal["acento"])
+    t_acento, t_tit, t_res = hex_rgb(pal["texto_acento"]), hex_rgb(pal["titular"]), hex_rgb(pal["resumen"])
     # recorte centrado a 16:9 y escala a 1600x900
     fw, fh = fondo.size
     r = W / H
@@ -117,53 +178,53 @@ def componer(fondo, n):
     else:
         nh = int(fw / r); fondo = fondo.crop((0, (fh - nh) // 2, fw, (fh - nh) // 2 + nh))
     img = fondo.resize((W, H), Image.LANCZOS).convert("RGBA")
-    # degradado oscuro a la izquierda y abajo para legibilidad
+    # degradado oscuro (color de paleta) a la izquierda y abajo para legibilidad
     g = Image.new("L", (W, 1), 0)
     for x in range(W):
         g.putpixel((x, 0), int(235 * max(0, 1 - x / (W * 0.85)) ** 0.8))
-    capa = Image.new("RGBA", (W, H), NEGRO + (0,)); capa.putalpha(g.resize((W, H)))
+    capa = Image.new("RGBA", (W, H), fondo_c + (0,)); capa.putalpha(g.resize((W, H)))
     img = Image.alpha_composite(img, capa)
     v = Image.new("L", (1, H), 0)
     for y in range(H):
         v.putpixel((0, y), int(200 * max(0, (y - H * 0.6) / (H * 0.4)) ** 1.3))
-    capa = Image.new("RGBA", (W, H), NEGRO + (0,)); capa.putalpha(v.resize((W, H)))
+    capa = Image.new("RGBA", (W, H), fondo_c + (0,)); capa.putalpha(v.resize((W, H)))
     img = Image.alpha_composite(img, capa)
     d = ImageDraw.Draw(img)
     x0, ancho = 90, 960
-    # etiqueta de empresa
     et = n["empresa"].upper()
     fe = fuente("Bold", 34)
     tw = d.textlength(et, font=fe)
-    d.rounded_rectangle([x0, 110, x0 + tw + 48, 110 + 60], 30, fill=AZUL)
-    d.text((x0 + 24, 140), et, font=fe, fill=BLANCO, anchor="lm")
-    # titular
+    d.rounded_rectangle([x0, 110, x0 + tw + 48, 110 + 60], 30, fill=acento)
+    d.text((x0 + 24, 140), et, font=fe, fill=t_acento, anchor="lm")
     f, lineas = ajustar(d, n["titular"], 76, ancho)
     y = 205
     for l in lineas:
-        d.text((x0, y), l, font=f, fill=BLANCO)
+        d.text((x0, y), l, font=f, fill=t_tit)
         y += int(f.size * 1.15)
-    d.rectangle([x0, y + 14, x0 + 120, y + 20], fill=AZUL)
-    # resumen
+    d.rectangle([x0, y + 14, x0 + 120, y + 20], fill=acento)
     if n.get("resumen"):
         fr = fuente("Medium", 34)
         yy = y + 46
         for l in textwrap.wrap(n["resumen"], 50)[:2]:
-            d.text((x0, yy), l, font=fr, fill=(205, 212, 224))
+            d.text((x0, yy), l, font=fr, fill=t_res)
             yy += 46
-    # marca: icono pequeño + MarkTech en la esquina inferior izquierda; sitio/fuente a la derecha
+    # marca MarkTech: el icono y el azul de "Tech" no cambian con la paleta de la noticia
     ic = icono(84)
     img.alpha_composite(ic, (x0, H - 84 - 56))
     d = ImageDraw.Draw(img)
     fm = fuente("ExtraBold", 40)
-    d.text((x0 + 84 + 22, H - 56 - 84 + 8), "Mark", font=fm, fill=BLANCO)
+    d.text((x0 + 84 + 22, H - 56 - 84 + 8), "Mark", font=fm, fill=t_tit)
     wm = d.textlength("Mark", font=fm)
     d.text((x0 + 84 + 22 + wm, H - 56 - 84 + 8), "Tech", font=fm, fill=AZUL)
-    d.text((x0 + 84 + 22, H - 56 - 84 + 58), "Noticias de inteligencia artificial", font=fuente("Medium", 24), fill=GRIS)
+    d.text((x0 + 84 + 22, H - 56 - 84 + 58), "Noticias de inteligencia artificial", font=fuente("Medium", 24), fill=t_res)
     return img.convert("RGB")
 
 
 def url_publica(ruta):
-    rel = ruta.relative_to(RAIZ).as_posix()
+    try:
+        rel = ruta.resolve().relative_to(RAIZ).as_posix()
+    except ValueError:
+        return None  # el PNG está fuera del repo; no hay URL raw
     return f"https://raw.githubusercontent.com/{REPO}/{RAMA}/{rel}"
 
 
@@ -187,11 +248,12 @@ def main():
     ap.add_argument("--publicar", action="store_true", help="sube el PNG a GitHub (publicar.sh)")
     ap.add_argument("--json", action="store_true", help="imprime el resultado como JSON")
     ap.add_argument("--sin-gemini", action="store_true", help="fondo local, sin llamar a la API")
+    ap.add_argument("--salida", help="ruta del PNG (si se omite: salida/AAAA-MM-DD/<empresa>.png)")
     a = ap.parse_args()
     n = cargar_noticia(a)
-    fondo = fondo_local() if a.sin_gemini else generar_fondo(n)
+    fondo = fondo_local(paleta_de(n['empresa'])) if a.sin_gemini else generar_fondo(n)
     img = componer(fondo, n)
-    ruta = RAIZ / "salida" / a.fecha / f"{slug(n['empresa'])}.png"
+    ruta = Path(a.salida).resolve() if a.salida else RAIZ / "salida" / a.fecha / f"{slug(n['empresa'])}.png"
     ruta.parent.mkdir(parents=True, exist_ok=True)
     img.save(ruta, optimize=True)
     url = url_publica(ruta)
@@ -200,7 +262,9 @@ def main():
     if a.json:
         print(json.dumps({"png": str(ruta), "url": url, "modelo": MODELO if not a.sin_gemini else None, "publicada": a.publicar, "fuente": n.get("fuente", "")}, ensure_ascii=False))
     else:
-        print(f"PNG: {ruta}\nURL: {url}" + ("" if a.publicar else "  (activa tras publicar.sh / --publicar)"))
+        print(f"PNG: {ruta}")
+        if url:
+            print(f"URL: {url}" + ("" if a.publicar else "  (activa tras publicar.sh / --publicar)"))
 
 
 if __name__ == "__main__":
