@@ -1,0 +1,6 @@
+.env
+.env.*
+*.key
+*gemini*key*
+__pycache__/
+*.pyc
